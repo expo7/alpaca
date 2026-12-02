@@ -162,7 +162,19 @@ def publish(data, client=None, preview=False):
             values[key] = number(values[key])
         row = OptionStrategy.objects.create(**values,
             **times, symbol=parsed[0]["underlying"], risk=risk, quote=snapshot)
-        event(row, "published", risk=risk, protection="Defined-risk structure; monitored whole-position exits, no broker-held stop")
+        event(row, "published", risk=risk, plan={
+            "version": 1,
+            "kind": row.kind,
+            "legs": row.legs,
+            "thesis": row.thesis,
+            "invalidation": row.invalidation,
+            "entry_limit": str(row.entry_limit),
+            "stop_loss_dollars": str(row.stop_loss_dollars),
+            "take_profit_dollars": str(row.take_profit_dollars),
+            "entry_deadline": row.entry_deadline.isoformat(),
+            "close_by": row.close_by.isoformat(),
+            "publication_quote": snapshot,
+        }, protection="Defined-risk structure; monitored whole-position exits, no broker-held stop")
         return row, False
 
 
@@ -219,7 +231,8 @@ def process(row, client, clock, now):
             if row.entry_fill > row.entry_limit:
                 row.close_requested = True
             row.state = "open"
-            event(row, "filled", entry_fill=str(row.entry_fill), broker_order_id=order["id"])
+            event(row, "filled", entry_fill=str(row.entry_fill), broker_order_id=order["id"],
+                  broker_filled_at=order.get("filled_at"))
         elif order["status"] in TERMINAL and row.entry_fill is None:
             if _terminal_exposure(client, row):
                 raise ValueError("Terminal entry left broker exposure: inspect every leg before recovery")
@@ -242,7 +255,9 @@ def process(row, client, clock, now):
                 raise ValueError("Close reported filled but broker legs remain; reconcile before certifying closed")
             row.realized_pl = (row.exit_value - row.entry_fill) * 100
             row.state = "closed"
-            event(row, "closed", realized_pl=str(row.realized_pl), exit_value=str(row.exit_value), broker_order_id=order["id"])
+            event(row, "closed", realized_pl=str(row.realized_pl), exit_value=str(row.exit_value),
+                  broker_order_id=order["id"], broker_filled_at=order.get("filled_at"),
+                  broker_submitted_at=order.get("submitted_at"), generation=row.exit_generation)
         elif order["status"] in TERMINAL:
             if any(number(l.get("filled_qty", 0)) for l in order.get("legs", [])):
                 raise ValueError("Close ended with partial fills: reconcile remaining legs; no automatic reissue")
@@ -262,16 +277,31 @@ def process(row, client, clock, now):
         next_open = parse_datetime(clock.get("next_open", ""))
         next_close = parse_datetime(clock.get("next_close", ""))
         due = now >= row.close_by or bool(next_open and next_close and next_open >= row.close_by and now >= next_close - timedelta(hours=1))
+        reason = "deadline" if due else "close_requested"
+        decision_quote = None
         if not row.close_requested and not due:
             row.quote = quotes(client, row.legs)
             pnl = (number(row.quote["liquidation_value"]) - row.entry_fill) * 100
             row.quote["unrealized_pl"] = str(pnl)
-            row.close_requested = pnl <= -row.stop_loss_dollars or pnl >= row.take_profit_dollars
+            if pnl <= -row.stop_loss_dollars:
+                reason = "stop"
+            elif pnl >= row.take_profit_dollars:
+                reason = "target"
+            row.close_requested = reason in {"stop", "target"}
+            decision_quote = row.quote
         if row.close_requested or due:
             row.close_requested = True
+            # Persist the quote and rule before the external call. A broker
+            # timeout can leave the order outcome uncertain until reconciliation.
+            decision = event(row, "exit_decision", reason=reason, generation=row.exit_generation,
+                             observed_at=timezone.now().isoformat(), quote=decision_quote,
+                             stop_loss_dollars=str(row.stop_loss_dollars),
+                             take_profit_dollars=str(row.take_profit_dollars))
             order = submit(client, row, closing=True)
             row.exit_order_id, row.order_status, row.state = order["id"], order["status"], "closing"
-            event(row, "exit_submitted", broker_order_id=order["id"], reason="deadline" if due else "stop/target/operator")
+            event(row, "exit_submitted", broker_order_id=order["id"], reason=reason,
+                  decision_event_id=decision.pk, generation=row.exit_generation,
+                  broker_submitted_at=order.get("submitted_at"))
         return
     if row.state == "pending":
         if now >= row.entry_deadline or row.close_requested:
@@ -295,7 +325,8 @@ def process(row, client, clock, now):
                 raise ValueError(collision or "Broker already holds a reserved leg")
             order = submit(client, row)
             row.entry_order_id, row.order_status, row.state = order["id"], order["status"], "entering"
-            event(row, "entry_submitted", broker_order_id=order["id"])
+            event(row, "entry_submitted", broker_order_id=order["id"], quote=row.quote,
+                  broker_submitted_at=order.get("submitted_at"))
 
 
 def run_option_strategy_executor():

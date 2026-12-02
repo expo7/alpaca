@@ -55,9 +55,16 @@ def payload(row, internal=False):
     result["management_session"] = session
     result["management_attention"] = bool(row.last_error) or stale
     result["management_stale"] = stale
-    events = row.events.all().order_by("-id")[:15]
-    result["events"] = [{"kind": e.kind, "at": e.created_at, "details": e.details,
-                         "notification_status": e.notification_status} for e in events if internal or e.kind in {"published", "filled", "closed", "cancelled"}]
+    events = row.events.order_by("-id")
+    if not internal:
+        events = events.filter(kind__in={"published", "filled", "closed", "cancelled"})
+    internal_fields = {"plan", "broker_filled_at", "broker_submitted_at", "generation"}
+    result["events"] = [
+        {"kind": e.kind, "at": e.created_at,
+         "details": e.details if internal else {k: v for k, v in e.details.items() if k not in internal_fields},
+         "notification_status": e.notification_status}
+        for e in events[:15]
+    ]
     if internal:
         result.update({k:getattr(row,k) for k in ("entry_order_id", "exit_order_id", "last_error", "order_status", "entry_attempted", "exit_attempted")})
     return result

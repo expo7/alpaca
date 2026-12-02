@@ -143,7 +143,9 @@ class LifecycleTests(TestCase):
         same, replay = publish(self.data, self.client)
         self.assertTrue(replay)
         self.assertEqual(same.pk, row.pk)
-        self.assertEqual(row.events.filter(kind="published").count(), 1)
+        publication = row.events.get(kind="published")
+        self.assertEqual(publication.details["plan"]["version"], 1)
+        self.assertEqual(publication.details["plan"]["legs"], self.data["legs"])
 
     def test_preview_validates_but_never_creates_a_record_or_order(self):
         result, _ = publish(self.data, self.client, preview=True)
@@ -227,6 +229,17 @@ class LifecycleTests(TestCase):
         process(row, self.client, self.client.clock(), timezone.now())
         self.assertEqual(row.state,"closed")
         self.assertEqual(row.realized_pl, 100)
+
+    def test_stop_decision_survives_ambiguous_submission(self):
+        row = self.open_row()
+        self.client.prices[row.legs[0]["symbol"]] = (2, 2.1)
+        with patch("ranker.option_strategies.submit", side_effect=TimeoutError("broker timeout")):
+            with self.assertRaises(TimeoutError):
+                process(row, self.client, self.client.clock(), timezone.now())
+        decision = row.events.get(kind="exit_decision")
+        self.assertEqual(decision.details["reason"], "stop")
+        self.assertEqual(Decimal(decision.details["quote"]["unrealized_pl"]), Decimal("-230"))
+        self.assertFalse(row.events.filter(kind="exit_submitted").exists())
 
     def test_inventory_mismatch_does_not_submit_dangerous_leg_orders(self):
         row = self.open_row()
