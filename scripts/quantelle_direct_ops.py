@@ -5,8 +5,8 @@ SSH=['ssh','-T','-o','BatchMode=yes','-o','ConnectTimeout=10','-o','ServerAliveI
 def execute(command,body=None):
  return subprocess.run(SSH+[command],input=body,text=True).returncode
 if len(sys.argv)>=2 and sys.argv[1]=='probe':
- contract=sys.argv[2] if len(sys.argv)>2 else 'QQQ261120P00720000'
- if not re.fullmatch(r'[A-Z]{1,6}[0-9]{6}[CP][0-9]{8}',contract): raise SystemExit('Invalid OCC contract')
+ contract=sys.argv[2] if len(sys.argv)>2 else 'auto'
+ if contract != 'auto' and not re.fullmatch(r'[A-Z]{1,6}[0-9]{6}[CP][0-9]{8}',contract): raise SystemExit('Invalid OCC contract')
  raise SystemExit(execute('cd /opt/alpaca && docker compose exec -T web python - '+shlex.quote(contract)+' < scripts/probe_market_data.py'))
 if len(sys.argv)==4 and sys.argv[1]=='api':
  method,path=sys.argv[2:]
