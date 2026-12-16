@@ -247,7 +247,9 @@ jobs:
           if not articles:
               raise SystemExit('No public article available to verify raw HTML')
           slug = articles[0]['slug']
-          html = urlopen(f'https://quantelle.io/articles/{slug}', timeout=20).read().decode()
+          with urlopen(f'https://quantelle.io/articles/{slug}', timeout=20) as response:
+              assert response.headers.get_content_type() == 'text/html', 'Article is not served as HTML'
+              html = response.read().decode()
           assert '<article>' in html and '<h1>' in html, 'Article body missing from raw HTML'
           assert f'https://quantelle.io/articles/{slug}' in html, 'Article canonical missing'
           print('Verified crawlable article:', slug)
